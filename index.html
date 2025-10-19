@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Multi-series File Encryptor (Lucas / Tribonacci / Tetranacci)</title>
+  <style>
+    body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;margin:0;background:#0f172a;color:#e6eef8;display:flex;align-items:center;justify-content:center;height:100vh}
+    .card{width:880px;max-width:95%;background:linear-gradient(180deg,#071025 0%, #071a2a 100%);border-radius:12px;padding:22px;box-shadow:0 10px 30px rgba(2,6,23,0.7)}
+    h1{margin:0 0 6px;font-size:20px}
+    p.lead{margin:0 0 18px;color:#9fb3c8}
+    .row{display:flex;gap:12px;align-items:center}
+    label{display:block;margin-bottom:6px;color:#9fb3c8;font-size:13px}
+    input[type=file]{display:block}
+    button{background:#0369a1;border:none;padding:10px 14px;border-radius:8px;color:white;font-weight:600;cursor:pointer}
+    button.secondary{background:#334155}
+    .log{background:#021826;padding:10px;border-radius:8px;margin-top:12px;color:#cde7ff;font-family:monospace;height:140px;overflow:auto}
+    .footer{margin-top:14px;color:#8aa7bf;font-size:13px}
+    .meta{margin-top:12px;display:flex;gap:10px;align-items:center}
+    .small{font-size:12px;color:#9fb3c8}
+    .series-chip{padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.03);font-weight:600}
+    .hint{margin-top:10px;color:#98c0d9}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Multi-series File Encryptor</h1>
+    <p class="lead">Encrypt or decrypt any file in the browser using one of three integer sequences (Lucas, Tribonacci, Tetranacci). <strong>For learning only — not a substitute for real cryptography.</strong></p>
+
+    <div class="row" style="margin-bottom:12px;">
+      <div style="flex:1">
+        <label for="file">Choose file</label>
+        <input id="file" type="file" />
+      </div>
+      <div style="width:220px">
+        <label>Mode</label>
+        <div style="display:flex;gap:8px">
+          <button id="encryptBtn">Encrypt</button>
+          <button id="decryptBtn" class="secondary">Decrypt</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div class="series-chip" id="lastSeries">Last series: —</div>
+      <div class="small">Encrypted file format (bytes): <code>2 bytes series ID | 2 bytes nameLen | filename (utf-8) | encrypted payload</code></div>
+    </div>
+
+    <div class="log" id="log" aria-live="polite"></div>
+    <div class="footer">Tip: This uses a <em>keystream</em> derived from the chosen integer series (value mod 256) XORed with file bytes. That is educational XOR-based obfuscation — not secure for sensitive data.</div>
+  </div>
+
+<script>
+  // Series IDs (two ASCII bytes at start of encrypted file)
+  const SERIES = [
+    { id: 'LU', name: 'Lucas' },
+    { id: 'TR', name: 'Tribonacci' },
+    { id: 'TE', name: 'Tetranacci' }
+  ];
+
+  // UI elements
+  const fileInput = document.getElementById('file');
+  const encryptBtn = document.getElementById('encryptBtn');
+  const decryptBtn = document.getElementById('decryptBtn');
+  const logEl = document.getElementById('log');
+  const lastSeriesEl = document.getElementById('lastSeries');
+
+  function log(...args){
+    const line = args.join(' ');
+    logEl.textContent += line + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+    console.debug(...args);
+  }
+
+  // Secure random integer in range [0, max)
+  function randInt(max){
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return arr[0] % max;
+  }
+
+  // Generate required length of keystream bytes for the chosen series
+  function keystreamFor(seriesIndex, length){
+    if(seriesIndex === 0) return lucasKeystream(length);
+    if(seriesIndex === 1) return tribonacciKeystream(length);
+    return tetranacciKeystream(length);
+  }
+
+  function lucasKeystream(len){
+    // Lucas: 2,1,3,4,7,...
+    const out = new Uint8Array(len);
+    let a = 2, b = 1; // L0, L1
+    for(let i=0;i<len;i++){
+      const v = (i===0)?a:(i===1)?b:(a+b);
+      out[i] = v & 0xFF;
+      if(i>=1){ a = b; b = v; }
+    }
+    return out;
+  }
+
+  function tribonacciKeystream(len){
+    // Tribonacci: 0,0,1,1,2,4,7,13,... starts 0,0,1
+    const out = new Uint8Array(len);
+    let a=0,b=0,c=1;
+    for(let i=0;i<len;i++){
+      const v = (i===0)?a:(i===1)?b:(i===2)?c:(a+b+c);
+      out[i] = v & 0xFF;
+      if(i>=2){ a=b; b=c; c=v; }
+    }
+    return out;
+  }
+
+  function tetranacciKeystream(len){
+    // Tetranacci: sum of previous 4. We'll use starting 0,0,0,1 (common) - but any seed is fine.
+    const out = new Uint8Array(len);
+    let a=0,b=0,c=0,d=1;
+    for(let i=0;i<len;i++){
+      const v = (i===0)?a:(i===1)?b:(i===2)?c:(i===3)?d:(a+b+c+d);
+      out[i] = v & 0xFF;
+      if(i>=3){ a=b; b=c; c=d; d=v; }
+    }
+    return out;
+  }
+
+  // Helper: save a blob to user's machine
+  function saveBlob(blob, name){
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),5000);
+  }
+
+  // Convert string to UTF-8 bytes
+  function strToUtf8Bytes(str){
+    return new TextEncoder().encode(str);
+  }
+
+  // Convert two ASCII-letter series ID to index
+  function seriesIndexFromId(id){
+    for(let i=0;i<SERIES.length;i++) if(SERIES[i].id===id) return i;
+    return -1;
+  }
+
+  // Build encrypted file structure:
+  // [2 bytes series ID ASCII][2 bytes filename length (big-endian)][filename utf8 bytes][encrypted payload bytes]
+  encryptBtn.addEventListener('click', async ()=>{
+    const file = fileInput.files[0];
+    if(!file){ log('Pick a file first'); return; }
+    log('Encrypting', file.name, 'size', file.size);
+
+    const arr = new Uint8Array(await file.arrayBuffer());
+
+    // choose series randomly
+    const idx = randInt(SERIES.length);
+    lastSeriesEl.textContent = 'Last series: ' + SERIES[idx].name + ' ('+SERIES[idx].id+')';
+
+    const ks = keystreamFor(idx, arr.length);
+    const out = new Uint8Array(arr.length);
+    for(let i=0;i<arr.length;i++) out[i] = arr[i] ^ ks[i];
+
+    const nameBytes = strToUtf8Bytes(file.name);
+    const header = new Uint8Array(2 + 2 + nameBytes.length);
+    // series id
+    header[0] = SERIES[idx].id.charCodeAt(0);
+    header[1] = SERIES[idx].id.charCodeAt(1);
+    // filename length (uint16 big-endian)
+    const nl = nameBytes.length;
+    header[2] = (nl >> 8) & 0xFF;
+    header[3] = nl & 0xFF;
+    header.set(nameBytes, 4);
+
+    // concat header + encrypted payload
+    const combined = new Uint8Array(header.length + out.length);
+    combined.set(header, 0);
+    combined.set(out, header.length);
+
+    saveBlob(new Blob([combined]), file.name + '.enc');
+    log('Saved', file.name + '.enc', 'using series', SERIES[idx].name + ' ('+SERIES[idx].id+')');
+  });
+
+  // Decrypt: read series id from first two bytes, then filename length, then filename, then decrypt payload using same series
+  decryptBtn.addEventListener('click', async ()=>{
+    const file = fileInput.files[0];
+    if(!file){ log('Pick an encrypted file first'); return; }
+    log('Attempting to decrypt', file.name, 'size', file.size);
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if(buf.length < 4){ log('File too small to be an encrypted file of this tool'); return; }
+
+    const id = String.fromCharCode(buf[0], buf[1]);
+    const idx = seriesIndexFromId(id);
+    if(idx === -1){ log('Unknown series id:', id, '\nCannot decrypt'); return; }
+    lastSeriesEl.textContent = 'Last series: ' + SERIES[idx].name + ' ('+SERIES[idx].id+')';
+
+    const nameLen = (buf[2]<<8) | buf[3];
+    if(4 + nameLen > buf.length){ log('Invalid filename length or corrupted file'); return; }
+    const nameBytes = buf.slice(4, 4+nameLen);
+    const originalName = new TextDecoder().decode(nameBytes);
+
+    const payload = buf.slice(4 + nameLen);
+    log('Detected original name:', originalName, 'payload size', payload.length);
+
+    const ks = keystreamFor(idx, payload.length);
+    const out = new Uint8Array(payload.length);
+    for(let i=0;i<payload.length;i++) out[i] = payload[i] ^ ks[i];
+
+    saveBlob(new Blob([out]), 'decrypted_' + originalName);
+    log('Decryption complete — downloaded decrypted_' + originalName);
+  });
+
+</script>
+</body>
+</html>
